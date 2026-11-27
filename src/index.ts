@@ -1,4 +1,4 @@
-import { OpenRouter } from "@openrouter/sdk";
+import OpenAI from "openai";
 import {
   AttachmentBuilder,
   Client,
@@ -14,20 +14,38 @@ const {
   DISCORD_TOKEN,
   DISCORD_CLIENT_ID,
   DISCORD_GUILD_ID,
-  OPENROUTER_API_KEY,
+  OPENAI_API_KEY,
 } = process.env;
 
-const MODEL = process.env.B4_MODEL ?? "openrouter/free";
-const MAX_OUTPUT_TOKENS = Number(process.env.B4_MAX_TOKENS ?? 8192);
+const MODEL =
+  process.env.OPENAI_MODEL ??
+  process.env.AI_MODEL ??
+  process.env.B4_MODEL ??
+  "gpt-4o-mini";
+const MAX_OUTPUT_TOKENS = Number(
+  process.env.OPENAI_MAX_TOKENS ??
+  process.env.AI_MAX_TOKENS ??
+  process.env.B4_MAX_TOKENS ??
+  8192,
+);
 
-if (!DISCORD_TOKEN || !DISCORD_CLIENT_ID || !OPENROUTER_API_KEY) {
-  console.error(
-    "Missing environment variables. Set DISCORD_TOKEN, DISCORD_CLIENT_ID, and OPENROUTER_API_KEY in Railway Variables.",
-  );
+const missing = [
+  !DISCORD_TOKEN && "DISCORD_TOKEN",
+  !DISCORD_CLIENT_ID && "DISCORD_CLIENT_ID",
+  !OPENAI_API_KEY && "OPENAI_API_KEY",
+].filter(Boolean);
+
+if (missing.length > 0) {
+  console.error(`Missing environment variables: ${missing.join(", ")}. Add them to your .env file.`);
   process.exit(1);
 }
 
-const openrouter = new OpenRouter({ apiKey: OPENROUTER_API_KEY });
+if (!Number.isFinite(MAX_OUTPUT_TOKENS) || MAX_OUTPUT_TOKENS < 1) {
+  console.error("OPENAI_MAX_TOKENS must be a positive number.");
+  process.exit(1);
+}
+
+const openai = new OpenAI({ apiKey: OPENAI_API_KEY });
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 type ChatMessage = { role: "user" | "assistant"; content: string };
 const histories = new Map<string, ChatMessage[]>();
@@ -91,7 +109,7 @@ function makePrompt(command: string, input: string, language?: string | null): s
     convert: "Convert this as requested. Output the complete converted file(s) with filenames. State assumptions and anything that doesn't map 1:1.",
   };
   const languageInstruction = language?.trim()
-    ? `\n\nUser-specified programming language or framework: ${language.trim()}. Use this preference for generated or modified code. When analyzing existing code, preserve its current language unless the user explicitly asks to convert it.`
+    ? `\n\nUser-specified programming language or framework: ${language.trim()}. Use this preference for generated or modified code. When analyzing existing code, preserve the language of existing code unless the user explicitly asks to convert it.`
     : "";
   return `${instructions[command] ?? "Help with this request."}${languageInstruction}\n\n${input}`;
 }
@@ -162,16 +180,13 @@ async function handlePrompt(interaction: ChatInputCommandInteraction): Promise<v
   history.push(userMessage);
 
   try {
-    const response = await openrouter.chat.send({
-      chatRequest: {
-        model: MODEL,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          ...history,
-        ],
-        maxCompletionTokens: MAX_OUTPUT_TOKENS,
-        stream: false,
-      },
+    const response = await openai.chat.completions.create({
+      model: MODEL,
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        ...history,
+      ],
+      max_completion_tokens: MAX_OUTPUT_TOKENS,
     });
 
     const content = response.choices[0]?.message?.content;
@@ -186,24 +201,24 @@ async function handlePrompt(interaction: ChatInputCommandInteraction): Promise<v
       { name: `b4-modmaker-response.${extension}` },
     );
     await interaction.editReply({
-      content: "Your response is attached as a Markdown file.",
+      content: "Your response is attached as a file.",
       files: [attachment],
     });
   } catch (error) {
     history.pop();
     histories.set(historyKey, history);
-    console.error("OpenRouter request failed:", error);
+    console.error("OpenAI request failed:", error);
     const message =
       error instanceof Error ? error.message.slice(0, 1200) : "Unknown API error";
     await interaction.editReply(
-      `I couldn't complete that request. Check the Railway logs and your OpenRouter API key/model settings.\n\n${message}`,
+      `I couldn't complete that request. Check your OpenAI API key, model name, and available API usage.\n\n${message}`,
     );
   }
 }
 
 client.once("ready", (readyClient) => {
   console.log(`B4 MODMAKER is online as ${readyClient.user.tag}.`);
-  console.log(`Using OpenRouter model: ${MODEL}`);
+  console.log(`Using OpenAI model: ${MODEL}`);
 });
 
 client.on("interactionCreate", async (interaction) => {
